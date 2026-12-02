@@ -1,0 +1,23 @@
+[Unit]
+Description=H0MES Documentation & Telemetry MCP Server
+
+[Service]
+Type=simple
+WorkingDirectory=%h/h0mes-mcp
+ExecStartPre=/bin/sh -c '! touch %h/.h0mes_mcp_sandbox_canary 2>/dev/null'
+ExecStart=/usr/bin/python3 -u %h/h0mes-mcp/h0mes_mcp.py run
+Restart=always
+RestartSec=3
+TimeoutStopSec=5
+TasksMax=64
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadOnlyPaths=%h
+ReadWritePaths=%h/docs
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+RestrictRealtime=yes
+
+[Install]
+WantedBy=default.target
