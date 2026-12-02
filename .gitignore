@@ -8,6 +8,8 @@ state.json
 calls_history.json
 __pycache__/
 *.py[cod]
+*.bak
+.h0mes_docs.lock
 .venv/
 .DS_Store
 Thumbs.db
