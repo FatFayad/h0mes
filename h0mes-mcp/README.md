@@ -1,6 +1,6 @@
 # h0mes-mcp
 
-Zero-dependency Model Context Protocol (MCP) server running on my Debian home server (`h0mes`) for both Tailscale IDE clients and local `Ollama` models (`Qwen3-14B` for tool-calling and `Gemma 3 12B` for multimodal docs) on my 16 GB Radeon RX 9060 XT desktop. It lets an LLM check host health, inspect container and systemd logs safely, search my setup notes, and append change logs without opening raw SSH sessions or blowing out a local KV cache on 30 KB of markdown.
+Zero-dependency Model Context Protocol (MCP) server running on my Debian home server (`h0mes`) for both Tailscale IDE clients and local `Ollama` models (`Qwen3-14B` for tool-calling and `Gemma 4 12B` for multimodal docs) on my 16 GB Radeon RX 9060 XT desktop. It lets an LLM check host health, inspect container and systemd logs safely, search my setup notes, and append change logs without opening raw SSH sessions or blowing out a local KV cache on 30 KB of markdown.
 
 ## Why I wrote it (and the 16 GB VRAM budget)
 
@@ -17,7 +17,7 @@ Debian `forky` also blocks global `pip install` under PEP 668, so `h0mes_mcp.py`
 | Container or unit log check | ~1,500-4,000+ tokens (raw logs + `inspect`) | ~350-600 tokens (capped + deduped) | ~80% |
 | Log a server change | ~15,000-25,000 tokens (4 files, 4-6 turns) | ~85 tokens (1 call, 0 prior lines read) | ~99% |
 
-Keeping a full check-inspect-log loop under ~800 tokens total keeps `Qwen3-14B` (`Q4_K_M`) and `Gemma 3 12B` comfortably inside 16 GB VRAM with fast prefill and room left over for long multi-step sessions.
+Keeping a full check-inspect-log loop under ~800 tokens total keeps `Qwen3-14B` (`Q4_K_M`) and `Gemma 4 12B` comfortably inside 16 GB VRAM with fast prefill and room left over for long multi-step sessions.
 
 ## Tools
 
