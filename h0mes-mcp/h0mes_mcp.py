@@ -8,6 +8,7 @@ import hmac
 import http.client
 import ipaddress
 import json
+import math
 import os
 import re
 import secrets
@@ -25,8 +26,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 SERVER_NAME = "h0mes-mcp"
-SERVER_VERSION = "0.3.0"
-SUPPORTED_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
+SERVER_VERSION = "0.3.1"
+SUPPORTED_PROTOCOLS = ("2025-06-18", "2025-03-26")
 MAX_BODY_BYTES = 65_536
 MAX_RAW_LOG_CHARS = 32_768
 MAX_LOG_LINE_CHARS = 500
@@ -203,11 +204,11 @@ _SECRET_KEYS = (
 DOC_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"https?://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\S+", re.I), "[REDACTED_WEBHOOK]"),
     (re.compile(r"discord://\S+", re.I), "[REDACTED_WEBHOOK]"),
-    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^/\s:@\"']*:)[^/\s@\"']+(@)"), r"\1[REDACTED]\2"),
-    (re.compile(r'(?i)MediaBrowser\s+Token="[^"]+"'), 'MediaBrowser Token="[REDACTED]"'),
-    (re.compile(r"(?i)\b((?:set-)?cookie\s*:\s*)[^\n]+"), r"\1[REDACTED_COOKIE]"),
-    (re.compile(r"(?i)\b(authorization\s*:\s*)[^\n]+"), r"\1[REDACTED]"),
-    (re.compile(r"(?i)\b(bearer|basic)\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{8,}"), r"\1 [REDACTED]"),
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,31}://[^/\s:@\"']{0,128}:)[^/\s@\"']{1,256}(@)"), r"\1[REDACTED]\2"),
+    (re.compile(r'(?i)MediaBrowser[ \t]+Token="[^"\n]+"'), 'MediaBrowser Token="[REDACTED]"'),
+    (re.compile(r"(?i)\b((?:set-)?cookie[ \t]*:[ \t]*)[^\n]+"), r"\1[REDACTED_COOKIE]"),
+    (re.compile(r"(?i)\b(authorization[ \t]*:[ \t]*)[^\n]+"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)\b(bearer|basic)[ \t]+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{8,}"), r"\1 [REDACTED]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"), "[REDACTED_JWT]"),
     (re.compile(r"\b[MN][A-Za-z\d]{23,}\.[\w-]{6}\.[\w-]{27,}\b"), "[REDACTED_DISCORD_TOKEN]"),
     (re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b"), "[REDACTED_TG_TOKEN]"),
@@ -221,36 +222,36 @@ DOC_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         re.compile(r"(?i)([?&](?:api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|password|key)=)(?!\[REDACTED\])[^&\s\"'#]+"),
         r"\1[REDACTED]",
     ),
-    # quoted values with spaces or commas
+    # quoted values with spaces or commas (single-line bounded)
     (
-        re.compile(rf'(?i)((["\'])(?:{_SECRET_KEYS})\2\s*[:=]\s*(["\']))(?!\[REDACTED\]\3)(?:(?!\3)(?:[^\\]|\\.)){{3,}}(\3)'),
+        re.compile(rf'(?i)((["\'])(?:{_SECRET_KEYS})\2[ \t]*[:=][ \t]*(["\']))(?!\[REDACTED\]\3)(?:(?!\3)(?:[^\\\n]|\\[^\n])){{3,256}}(\3)'),
         r"\1[REDACTED]\4",
     ),
     (
-        re.compile(rf'(?i)\b({_SECRET_KEYS})(\s*[:=]\s*(["\']))(?!\[REDACTED\]\3)(?:(?!\3)(?:[^\\]|\\.)){{3,}}(\3)'),
+        re.compile(rf'(?i)\b({_SECRET_KEYS})([ \t]*[:=][ \t]*(["\']))(?!\[REDACTED\]\3)(?:(?!\3)(?:[^\\\n]|\\[^\n])){{3,256}}(\3)'),
         r"\1\2[REDACTED]\4",
     ),
     (
-        re.compile(r"(?i)\b(caller[_-]?pin|pin)(['\"]?\s*[:=]\s*['\"]?)(?!\[REDACTED\])[^\s'\"&,;}{]{3,}"),
+        re.compile(r"(?i)\b(caller[_-]?pin|pin)(['\"]?[ \t]*[:=][ \t]*['\"]?)(?!\[REDACTED\])[^\s'\"&,;}{]{3,}"),
         r"\1\2[REDACTED]",
     ),
     (
-        re.compile(rf"(?i)\b({_SECRET_KEYS})(['\"]?\s*[:=]\s*['\"]?)(?!\[REDACTED\])[^\s'\"&,;}}{{]{{4,}}"),
+        re.compile(rf"(?i)\b({_SECRET_KEYS})(['\"]?[ \t]*[:=][ \t]*['\"]?)(?!\[REDACTED\])[^\s'\"&,;}}{{]{{4,}}"),
         r"\1\2[REDACTED]",
     ),
-    (re.compile(r"(?<![\w])(?:\+?88[\s-]?)?01[3-9]\d{2}[\s-]?\d{6}(?![\w])"), "[REDACTED_PHONE]"),
+    (re.compile(r"(?<![\w])(?:\+?88[ -]?)?01[3-9]\d{2}[ -]?\d{6}(?![\w])"), "[REDACTED_PHONE]"),
 ]
 
 # log-only patterns so prose in SERVER_GUIDE.md does not get mangled
 LOG_PATTERNS: list[tuple[re.Pattern[str], str]] = DOC_PATTERNS + [
     (re.compile(r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{2}[:_]){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f])"), "[REDACTED_MAC]"),
-    (re.compile(r"\bAlert:(?! [^\n]{1,120} \(chars=\d+\)$)[^\n]*"), "Alert: [REDACTED_TELEPHONY_PAYLOAD]"),
+    (re.compile(r"(?m)\bAlert:(?! [^\n]{1,80} \(chars=\d+\)(?: \(x\d+\))?$)[^\n]*"), "Alert: [REDACTED_TELEPHONY_PAYLOAD]"),
     (
-        re.compile(r"(?i)\b((?:otp|verification\s+code|security\s+code|login\s+code|passcode)\s*(?:is|:|=)?\s*)\d{4,8}\b"),
+        re.compile(r"(?i)\b((?:otp|verification[ \t]+code|security[ \t]+code|login[ \t]+code|passcode)[ \t]*(?:is|:|=)?[ \t]*)\d{4,8}\b"),
         r"\1[REDACTED_OTP]",
     ),
     (
-        re.compile(r"(?i)\b\d{4,8}(\s+is\s+your\s+(?:[\w-]+\s+){0,2}(?:otp|code|passcode)\b)"),
+        re.compile(r"(?i)\b\d{4,8}([ \t]+is[ \t]+your[ \t]+(?:[\w-]+[ \t]+){0,2}(?:otp|code|passcode)\b)"),
         r"[REDACTED_OTP]\1",
     ),
     (re.compile(r"[\u09e6-\u09ef]{4,}"), "[REDACTED_BN_DIGITS]"),
@@ -259,7 +260,7 @@ LOG_PATTERNS: list[tuple[re.Pattern[str], str]] = DOC_PATTERNS + [
 SIM_UNITS = frozenset({"sim-adb-notifier.service", "sim-ip-caller.service"})
 SIM_UNIT_ALLOW_RE = re.compile(
     r"^(?:"
-    r"Alert: [^\n]{1,120} \(chars=\d+\)$"
+    r"Alert: [^\n]{1,80} \(chars=\d+\)$"
     r"|Starting sim-(?:adb-notifier|ip-caller)\b"
     r"|Stopped sim-adb-notifier cleanly\.$"
     r"|Reloaded config\.env\.$"
@@ -272,7 +273,7 @@ SIM_UNIT_ALLOW_RE = re.compile(
     r"|BT HFP SCO nodes not ready\b"
     r"|(?:Alsa|Bluetooth HFP )AudioBridge (?:started \(|stopped\.$)"
     r"|BRIDGE_STATS tx_frames=\d+"
-    r"|(?:INFO|WARNING|ERROR):\s+"
+    r"|(?:INFO|WARNING|ERROR):[ \t]+"
     r")"
 )
 
@@ -305,6 +306,8 @@ def format_and_scrub_logs(raw_text: str, extra_re: re.Pattern[str] | None = None
     for line in cleaned.splitlines():
         if not line.strip():
             continue
+        if len(line) > 4096:
+            line = line[:4096]
         redacted = scrub(line, log_mode=True, extra_re=extra_re)
         if len(redacted) > MAX_LOG_LINE_CHARS:
             redacted = redacted[:MAX_LOG_LINE_CHARS] + "...[line-capped]"
@@ -1155,13 +1158,19 @@ def inspect_docker_target(cfg: Config, target: str, lines: int) -> tuple[str | N
         f"ports: {format_ports(net_ports)}"
     )
 
-    status, raw_logs = docker_get_raw(
-        cfg.docker_sock,
-        f"/containers/{cid}/logs?stdout=1&stderr=1&tail={lines}",
-        timeout=4.0,
-        max_bytes=MAX_DOCKER_LOG_BYTES,
-    )
-    if status == 501:
+    try:
+        status, raw_logs = docker_get_raw(
+            cfg.docker_sock,
+            f"/containers/{cid}/logs?stdout=1&stderr=1&tail={lines}",
+            timeout=4.0,
+            max_bytes=MAX_DOCKER_LOG_BYTES,
+        )
+    except (OSError, RuntimeError) as exc:
+        status, raw_logs = -1, b""
+        log_body = f"(log fetch failed: {exc}; retry with fewer lines)"
+    if status == -1:
+        pass
+    elif status == 501:
         log_body = "(logging driver does not support reading)"
     elif status != 200:
         log_body = f"(docker logs HTTP {status})"
@@ -1368,7 +1377,7 @@ def tool_docs(cfg: Config, doc: str = "all", section: str = "", query: str = "")
         try:
             idx = match_section_index(secs, section)
             title, body = secs[idx]
-            return cap_text(f"## {title}\n{body.strip()}", extra_re=cfg.extra_redact_re)
+            return cap_text(f"## {title}\n{body.strip(chr(10))}", extra_re=cfg.extra_redact_re)
         except ValueError as exc:
             if doc == "all" and str(exc).startswith("Section "):
                 for p in ip_phone_files(cfg):
@@ -1425,7 +1434,6 @@ def tool_log_history(
     indented_details = "\n  ".join(ln.rstrip() for ln in details.splitlines())
     bullet = f"- **{title}:** {indented_details}"
     validate_fragment(bullet)
-    check_write_rate_limit()
 
     cfg.lock_dir.mkdir(parents=True, exist_ok=True)
     lock_file = cfg.lock_dir / ".h0mes_docs.lock"
@@ -1456,6 +1464,7 @@ def tool_log_history(
         updated = assemble_h2_sections(preamble, secs)
         if [t for t, _ in parse_h2_sections(updated)[1]] != [t for t, _ in secs]:
             raise ValueError("Round-trip section verification failed; refusing write.")
+        check_write_rate_limit()
         atomic_write_with_backup(cfg.history_path, updated)
 
     audit_write("log_history", target_heading, len(updated) - len(existing), actor=actor)
@@ -1484,7 +1493,6 @@ def tool_update_guide(
         body_lines = body_lines[1:]
     cleaned_content = "\n".join(body_lines).strip("\n")
     validate_fragment(cleaned_content)
-    check_write_rate_limit()
 
     cfg.lock_dir.mkdir(parents=True, exist_ok=True)
     lock_file = cfg.lock_dir / ".h0mes_docs.lock"
@@ -1524,6 +1532,7 @@ def tool_update_guide(
             raise ValueError("Refusing suspiciously truncated SERVER_GUIDE.md write.")
         if [t for t, _ in parse_h2_sections(updated)[1]] != [t for t, _ in secs]:
             raise ValueError("Round-trip section verification failed; refusing write.")
+        check_write_rate_limit()
         atomic_write_with_backup(cfg.guide_path, updated)
 
     audit_write(f"update_guide:{mode}", target_heading, len(updated) - len(existing), actor=actor)
@@ -1575,7 +1584,12 @@ def handle_rpc_message(cfg: Config, msg: object, actor: tuple[str, str] | None =
             return None  # notifications get no response
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
 
-    if msg_id is None or isinstance(msg_id, bool) or not isinstance(msg_id, (str, int, float)):
+    if (
+        msg_id is None
+        or isinstance(msg_id, bool)
+        or not isinstance(msg_id, (str, int, float))
+        or (isinstance(msg_id, float) and not math.isfinite(msg_id))
+    ):
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request: null or invalid id"}}
 
     if method is None:
@@ -1662,7 +1676,7 @@ class MCPHandler(BaseHTTPRequestHandler):
         super().log_error(fmt, *args)
 
     def _send_json(self, status: int, body: dict | list | None, extra_headers: dict[str, str] | None = None) -> None:
-        raw = b"" if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
+        raw = b"" if body is None else json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
         self.send_response(status)
         if body is not None:
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -1748,7 +1762,10 @@ class MCPHandler(BaseHTTPRequestHandler):
 
         raw = self.rfile.read(length)
         try:
-            payload = json.loads(raw.decode("utf-8"))
+            payload = json.loads(
+                raw.decode("utf-8"),
+                parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)),
+            )
         except Exception:
             self._send_json(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
             return
@@ -1769,11 +1786,12 @@ class MCPHandler(BaseHTTPRequestHandler):
 SCAN_SYNTHETIC_IPS = {"100.64.0.0", "100.64.0.1", "100.64.0.2", "100.64.0.10", "192.0.2.1", "127.0.0.1", "0.0.0.0"}
 SCAN_RULES: list[tuple[str, re.Pattern[str]]] = [
     ("tailscale_cgnat_ip", re.compile(r"\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b")),
+    ("tailscale_ipv6", re.compile(r"(?i)\bfd7a:115c:a1e0:[0-9a-f:]+")),
     ("rfc1918_ip", re.compile(r"\b(?:192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b")),
     ("mac_address", re.compile(r"\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b")),
     ("hex64_token", re.compile(r"\b[0-9a-f]{64}\b")),
     ("tailnet_or_ddns", re.compile(r"(?i)\b[\w.-]+\.(?:ts\.net|duckdns\.org)\b")),
-    ("bd_phone", re.compile(r"(?<![\w])(?:\+?88[\s-]?)?01[3-9]\d{2}[\s-]?\d{6}(?![\w])")),
+    ("bd_phone", re.compile(r"(?<![\w])(?:\+?88[ -]?)?01[3-9]\d{2}[ -]?\d{6}(?![\w])")),
     ("discord_webhook", re.compile(r"https?://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\S+", re.I)),
 ]
 SCAN_SKIP_NAMES = {"config.env", ".h0mes_docs.lock"}
@@ -1802,6 +1820,18 @@ def scan_text_blob(source_label: str, text: str, rules: list[tuple[str, re.Patte
     return findings
 
 
+def _git(target_dir: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(target_dir), *args],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        stdin=subprocess.DEVNULL,
+        timeout=30.0,
+        check=False,
+    )
+
+
 def run_scan_repo(target_dir: Path) -> int:
     target_dir = target_dir.resolve()
     rules = build_scan_rules()
@@ -1821,19 +1851,22 @@ def run_scan_repo(target_dir: Path) -> int:
         txt = p.read_text(encoding="utf-8", errors="replace")
         findings.extend(scan_text_blob(str(p.relative_to(target_dir)), txt, rules=rules))
 
-    git_dir = target_dir / ".git"
-    if git_dir.exists():
-        proc = subprocess.run(
-            ["git", "-C", str(target_dir), "log", "-p", "--all"],
-            capture_output=True,
-            text=True,
-            errors="replace",
-            stdin=subprocess.DEVNULL,
-            timeout=10.0,
-            check=False,
-        )
-        if proc.returncode == 0 and proc.stdout:
-            findings.extend(scan_text_blob("git-log", proc.stdout, rules=rules))
+    top = _git(target_dir, "rev-parse", "--show-toplevel")
+    if top.returncode == 0:
+        for label, g_args in (("git-log", ("log", "-p", "--all", "--", ".")), ("git-staged", ("diff", "--cached", "--", "."))):
+            proc = _git(target_dir, *g_args)
+            if proc.returncode != 0:
+                findings.append(f"{label}: git failed rc={proc.returncode} (scan incomplete)")
+            elif proc.stdout:
+                findings.extend(scan_text_blob(label, proc.stdout, rules=rules))
+        ls_proc = _git(target_dir, "ls-files")
+        if ls_proc.returncode != 0:
+            findings.append(f"git-ls-files: git failed rc={ls_proc.returncode} (scan incomplete)")
+        else:
+            for tracked in ls_proc.stdout.splitlines():
+                t_name = Path(tracked).name
+                if t_name in SCAN_SKIP_NAMES or t_name.endswith(".bak"):
+                    findings.append(f"tracked forbidden file: {tracked}")
 
     if findings:
         sys.stderr.write(f"SCAN FAILED ({len(findings)} finding(s) across {files_scanned} file(s)):\n")
@@ -1855,7 +1888,7 @@ def run_self_test() -> int:
             "# H0MES Server & Setup Guide\n\n"
             "## 1. SSH Login\n- Port 2349\n- Alert: notifier logs chars count, OTP prose stays intact.\n"
             "````bash\n```inner\n## not a real heading\n```\n````\n\n"
-            "## 2. Drives & Mounts\n- sda2 -> /\n- api_key=RealGuideSecret999\n",
+            "## 2. Drives & Mounts\n  - api_key=RealGuideSecret999\n- sda2 -> /\n",
             encoding="utf-8",
         )
         os.chmod(guide_file, 0o644)
@@ -1922,24 +1955,40 @@ def run_self_test() -> int:
         for kept in ("1764311000", "8765", "a1b2017123456789ff"):
             assert kept in scrubbed, f"Scrubber over-redacted: {kept}"
 
+        # line-by-line equivalence (no cross-newline redaction)
+        multiline_edge = (
+            samples
+            + "Admin token:\n  Stored in Vaultwarden\n"
+            + "Authorization:\n- next doc line\n"
+            + 'password="\nline two\nline three "end\n'
+        )
+        for lm in (False, True):
+            whole = scrub(multiline_edge, log_mode=lm, extra_re=cfg.extra_redact_re)
+            per_line = "\n".join(scrub(l, log_mode=lm, extra_re=cfg.extra_redact_re) for l in multiline_edge.split("\n"))
+            assert whole == per_line, f"Cross-newline scrub mismatch (log_mode={lm})"
+        assert "Stored in Vaultwarden" in scrub("Admin token:\n  Stored in Vaultwarden", log_mode=False)
+        assert "- next doc line" in scrub("Authorization:\n- next doc line", log_mode=False)
+
         t0 = time.monotonic()
-        partial = "X" * MAX_RAW_LOG_CHARS + "password=LeakedTailHalfWithoutKey\nsafe_second_line\n"
+        partial = "X" * MAX_RAW_LOG_CHARS + "password=LeakedTailHalfWithoutKey\nsafe_second_line\n" + ("a." * 16_000) + "\n"
         capped_out = format_and_scrub_logs(partial)
         assert "LeakedTailHalfWithoutKey" not in capped_out and "safe_second_line" in capped_out
         assert (time.monotonic() - t0) < 0.2
 
-        # journal per-entry filter for telephony units
+        # journal per-entry filter + full cap_text output path (including (x2) dedup)
         j_lines = "\n".join([
             json.dumps({"__REALTIME_TIMESTAMP": "1764400000000000", "SYSLOG_IDENTIFIER": "systemd", "_SYSTEMD_USER_UNIT": "sim-adb-notifier.service", "MESSAGE": "Started sim-adb-notifier.service."}),
+            json.dumps({"__REALTIME_TIMESTAMP": "1764400001000000", "SYSLOG_IDENTIFIER": "python3", "_SYSTEMD_USER_UNIT": "sim-adb-notifier.service", "MESSAGE": "Alert: New SMS (chars=54)"}),
             json.dumps({"__REALTIME_TIMESTAMP": "1764400001000000", "SYSLOG_IDENTIFIER": "python3", "_SYSTEMD_USER_UNIT": "sim-adb-notifier.service", "MESSAGE": "Alert: New SMS (chars=54)"}),
             json.dumps({"__REALTIME_TIMESTAMP": "1764400001500000", "SYSLOG_IDENTIFIER": "python3", "_SYSTEMD_USER_UNIT": "sim-ip-caller.service", "MESSAGE": "Bluetooth HFP AudioBridge started (src=in, sink=out, hpf=True)"}),
             json.dumps({"__REALTIME_TIMESTAMP": "1764400002000000", "SYSLOG_IDENTIFIER": "python3", "_SYSTEMD_USER_UNIT": "sim-adb-notifier.service", "MESSAGE": "Service charge BDT 500 OTP 778899"}),
         ])
         parsed_j = parse_journal_json_lines(j_lines, DEFAULT_TZ)
-        assert "Started sim-adb-notifier.service." in parsed_j
-        assert "Alert: New SMS (chars=54)" in parsed_j
-        assert "Bluetooth HFP AudioBridge started" in parsed_j
-        assert "778899" not in parsed_j and "Service charge" not in parsed_j and "[filtered telephony payload]" in parsed_j
+        final_j = cap_text(format_and_scrub_logs(parsed_j), log_mode=True)
+        assert "Started sim-adb-notifier.service." in final_j
+        assert "Alert: New SMS (chars=54) (x2)" in final_j
+        assert "Bluetooth HFP AudioBridge started" in final_j
+        assert "778899" not in final_j and "Service charge" not in final_j and "[filtered telephony payload]" in final_j
 
         # mountinfo superblock ro vs ProtectSystem=strict per-mount ro
         assert parse_iso_ts("2026-11-28T03:55:01.545044868Z") > 0
@@ -2028,6 +2077,17 @@ def run_self_test() -> int:
         try:
             assert http_req("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "ping"})[0] == 401
             assert http_req("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "ping"}, {**auth, "Transfer-Encoding": "chunked"})[0] == 501
+            req_nan = urllib.request.Request(
+                f"http://127.0.0.1:{port}/mcp",
+                data=b'{"jsonrpc":"2.0","id":NaN,"method":"ping"}',
+                headers={"Content-Type": "application/json", **auth},
+                method="POST",
+            )
+            try:
+                urllib.request.urlopen(req_nan, timeout=5)
+                raise AssertionError("Accepted NaN JSON")
+            except urllib.error.HTTPError as e_nan:
+                assert e_nan.code == 400
             st_notif, raw_notif, _ = http_req("POST", "/mcp", {"jsonrpc": "2.0", "method": "notifications/initialized", "params": [1, 2]}, auth)
             assert st_notif == 202 and raw_notif == ""
             st_batch, raw_batch, _ = http_req("POST", "/mcp", [{"jsonrpc": "2.0", "id": 1, "method": "ping"}], auth)
