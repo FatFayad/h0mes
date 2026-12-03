@@ -1,10 +1,10 @@
 # h0mes-mcp
 
-Zero-dependency Model Context Protocol (MCP) server running on my Debian home server (`h0mes`) for both Tailscale IDE clients and a local `Qwen3-14B` (`Q4_K_M`) agent on an RTX 3060 12 GB (`llama.cpp` / `Ollama`). It lets an LLM check host health, inspect container and systemd logs safely, search my setup notes, and append change logs without opening raw SSH sessions or blowing out a local KV cache on 30 KB of markdown.
+Zero-dependency Model Context Protocol (MCP) server running on my Debian home server (`h0mes`) for both Tailscale IDE clients and local `Ollama` models (`Qwen3-14B` for tool-calling and `Gemma 3 12B` for multimodal docs) on my 16 GB Radeon RX 9060 XT desktop. It lets an LLM check host health, inspect container and systemd logs safely, search my setup notes, and append change logs without opening raw SSH sessions or blowing out a local KV cache on 30 KB of markdown.
 
-## Why I wrote it (and the 12 GB VRAM budget)
+## Why I wrote it (and the 16 GB VRAM budget)
 
-On an RTX 3060 12 GB, `Qwen3-14B` quantized at `Q4_K_M` uses ~9.0 GB of VRAM for model weights, leaving ~2.5 to 3.0 GB for the KV cache (`num_ctx=8192` before spilling over PCIe into system RAM). Changing a container or systemd unit under my old workflow meant reading the full setup guide and history file over SSH and rewriting duplicate copies (~15,000 to 25,000 tokens across 4 to 6 turns), which overflowed an 8k local context window immediately and burned unnecessary tokens on cloud clients too.
+On a Radeon RX 9060 XT 16 GB, `Qwen3-14B` quantized at `Q4_K_M` uses ~9.3 GB of VRAM for model weights, leaving ~6 GB for the KV cache and Windows display overhead before spilling over PCIe into system RAM. Changing a container or systemd unit under my old workflow meant reading the full setup guide and history file over SSH and rewriting duplicate copies (~15,000 to 25,000 tokens across 4 to 6 turns), which chewed up local KV cache, slowed prefill, and burned unnecessary tokens on cloud clients too.
 
 Debian `forky` also blocks global `pip install` under PEP 668, so `h0mes_mcp.py` uses only the Python 3.12+ standard library over stateless Streamable HTTP (`POST /mcp`).
 
@@ -17,7 +17,7 @@ Debian `forky` also blocks global `pip install` under PEP 668, so `h0mes_mcp.py`
 | Container or unit log check | ~1,500-4,000+ tokens (raw logs + `inspect`) | ~350-600 tokens (capped + deduped) | ~80% |
 | Log a server change | ~15,000-25,000 tokens (4 files, 4-6 turns) | ~85 tokens (1 call, 0 prior lines read) | ~99% |
 
-Keeping a full check-inspect-log loop under ~800 tokens total keeps `Qwen3-14B` (`Q4_K_M`, non-thinking tool mode at `num_ctx=8192`) completely inside 12 GB VRAM with fast prefill.
+Keeping a full check-inspect-log loop under ~800 tokens total keeps `Qwen3-14B` (`Q4_K_M`) and `Gemma 3 12B` comfortably inside 16 GB VRAM with fast prefill and room left over for long multi-step sessions.
 
 ## Tools
 
@@ -39,7 +39,7 @@ Keeping a full check-inspect-log loop under ~800 tokens total keeps `Qwen3-14B` 
 
 ## Boundaries
 
-1. Network and auth: `verify_request()` drops non-allowlisted IPs at `accept()` time (`TasksMax=64`), pinned to `127.0.0.1` (for local `Ollama` / `llama.cpp` agents on the host) and explicit `/32` Tailscale client IPs. Requests require a per-device 256-bit Bearer token (`MCP_TOKENS`, checked with `hmac.compare_digest`), valid `Host` and `MCP-Protocol-Version` headers, and no `Origin` or `Sec-Fetch-Site` headers.
+1. Network and auth: `verify_request()` drops non-allowlisted IPs at `accept()` time (`TasksMax=64`), pinned to `127.0.0.1` and explicit `/32` Tailscale or LAN workstation IPs (for `Ollama` and IDE clients). Requests require a per-device 256-bit Bearer token (`MCP_TOKENS`, checked with `hmac.compare_digest`), valid `Host` and `MCP-Protocol-Version` headers, and no `Origin` or `Sec-Fetch-Site` headers.
 2. Write jail: `h0mes-mcp.service` sets `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ReadOnlyPaths=%h`, `ReadWritePaths=%h/docs`, `PrivateTmp=yes`, and `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`. Writes outside `~/docs` fail with `EROFS`, and `docs()` flags a `split-brain` warning if a raw SSH command ever replaces a `~/` symlink with a regular file.
 3. `docker` group note: The host user is in the `docker` group for `/var/run/docker.sock`, which is root-equivalent on Linux if the Python runtime itself were ever compromised. Inside `h0mes_mcp.py`, requests are `GET`-only and restricted by `DOCKER_PATH_RE` to container list, inspect, and log paths.
 4. Untrusted logs: Read tools set `readOnlyHint: true` and write tools set `destructiveHint` so clients can prompt before doc writes; writes are rate-limited to 10/min and audited to journald.
